@@ -7,7 +7,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test scripts/*.test.mjs && bash scripts/pg-test.sh"
+    "test": "node --test scripts/*.test.mjs && bash scripts/pg-test.sh",
+    "fidelidade": "node scripts/fidelidade/rodar.mjs"
   },
   "dependencies": {
     "pg": "^8.13.1"

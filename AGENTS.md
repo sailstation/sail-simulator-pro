@@ -43,7 +43,9 @@ Para `ports/unity`, siga o README da pasta: `node --test Backend/rooms.test.mjs 
 O roteiro de decisões está no épico #19. Estas propostas ainda **não são regras** até o aceite na issue correspondente, mas orientam o trabalho:
 - #2: padrões de engenharia (arquitetura orientada a eventos, módulos isolados, TDD, cobertura mínima de 80% no domínio, documentação de arquitetura, portões de CI).
 - #3: Unity como engine única para Windows, Linux, iOS e Android com cross-play.
-- #23: simulador da vida real. Todo comportamento sai das forças físicas, sem atalhos roteirizados, com tolerância de 2% em relação à polar de referência.
 - #26: modelo genérico de embarcações e controles, para qualquer coisa que veleje: barcos, multicascos, foil, windsurf, kite e wing.
+
+Decisões aceitas (28/11/2026, por delegação, revisáveis por novo ADR):
+- #23: simulador da vida real. Todo comportamento sai das forças físicas, sem atalhos roteirizados, com tolerância de 2% em relação à polar de referência. O banco que mede a física do cliente contra as polares está em `scripts/fidelidade/` ([ADR-0010](docs/adr/0010-banco-fidelidade.md)); os dados de referência e seus estados ficam em [data/polares](data/polares/README.md).
 
 Quando uma proposta for aceita, este arquivo deve ser atualizado no mesmo PR que a registra.

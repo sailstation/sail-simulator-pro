@@ -1,0 +1,22 @@
+{
+  "classe": "ILCA 7",
+  "noJogo": true,
+  "classeNoJogo": "ilca",
+  "estado": "pendente: convite à classe",
+  "fonte": {
+    "descricao": "Nenhuma polar pública oficial localizada. A ILCA (International Laser Class Association) não publica polar; certificados ORC existem apenas para barcos individuais e o banco público da ORC (data.orc.org) passou a exigir login. Enquanto não houver fonte do titular, a tabela fica vazia e nenhum número de terceiros é usado como referência.",
+    "url": null,
+    "titular": "ILCA / World Sailing",
+    "licenca": null,
+    "data": "procurado em 2026-11-28"
+  },
+  "quemProcurar": [
+    "ILCA (classe): escritório técnico da International Laser Class Association (ilcasailing.org) — convite para fornecer polar oficial ou medições de referência (#17).",
+    "World Sailing: departamento técnico, dados de classe olímpica.",
+    "ORC Sailor Services (data.orc.org): speed guides de certificados ILCA 7 individuais, mediante acesso — utilizável como 'a verificar', nunca como oficial.",
+    "Estaleiros licenciados (ex.: boat builders da classe) pelo portal de parceiros (#17): contrapartida natural do selo de barco oficial."
+  ],
+  "ventoKn": [],
+  "angulos": [],
+  "velocidades": []
+}
