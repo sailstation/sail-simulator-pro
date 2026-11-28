@@ -14,6 +14,7 @@ Leia este índice antes de propor ou implementar qualquer mudança. O fluxo est�
 | [0006](0006-perfil-velejador.md) | Perfil do velejador: nome, país, clube e avatar | aceito com ajuste (28/11/2026, por delegação) | #33 |
 | [0007](0007-equipes-convites-chat.md) | Equipes, convites e chat da equipe | aceito (28/11/2026, por delegação) | #34 |
 | [0008](0008-progressao-pontos-licencas.md) | Progressão, pontos e licenças | aceito (28/11/2026, por delegação) | #36, #35 |
+| [0009](0009-integridade-ranqueadas.md) | Integridade competitiva mínima nas salas ranqueadas | aceito (28/11/2026, por delegação) | #18 |
 
 Aceites de 28/11/2026: por delegação do Marcos e do Guilherme, com o comentário de decisão na issue correspondente e a lista completa em [docs/decisoes/2026-11-28.md](../decisoes/2026-11-28.md). Revisão de qualquer uma: novo ADR.
 

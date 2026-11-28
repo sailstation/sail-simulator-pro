@@ -5,7 +5,11 @@
 // ('finish'), momento em que o resultado é gravado e os pontos ranqueados são lançados.
 // Criar e entrar em sala ranqueada (modo Avançado de classe com categoria avançada) passa
 // pela elegibilidade da carreira; salas abertas não exigem nada.
+// Integridade (ADR-0009): desde a largada, cada sync com posição alimenta a trilha de
+// plausibilidade da vaga (integrity.mjs); o encerramento usa a trilha para descartar
+// resultados impossíveis e marcar os pontos verificados pelo servidor.
 import { createCareerApi } from "./career.mjs";
+import { INTEGRITY, sampleTrack } from "./integrity.mjs";
 
 const roomLife = 3 * 60 * 60_000;
 const racePreparation = 8 * 60_000;
@@ -51,7 +55,7 @@ function checkedSettings(input) {
     mode: input.mode === "avancado" ? "avancado" : "iniciante", windShift: input.windShift === true, weather };
 }
 
-export function createRoomsApi(pool, { career = createCareerApi(pool) } = {}) {
+export function createRoomsApi(pool, { career = createCareerApi(pool), integrity = INTEGRITY } = {}) {
   const one = async (text, params) => (await pool.query(text, params)).rows[0] ?? null;
 
   async function view(room, now) {
@@ -124,7 +128,7 @@ export function createRoomsApi(pool, { career = createCareerApi(pool) } = {}) {
     }
 
     if (!/^[A-Z2-9]{7}$/.test(code) || typeof data.token !== "string" || data.token.length !== 36) return failure("Sala indisponível.", 404);
-    const member = await one(`SELECT rooms.*, sailors.seat FROM rooms
+    const member = await one(`SELECT rooms.*, sailors.seat, sailors.track FROM rooms
       JOIN sailors ON sailors.room=rooms.code WHERE rooms.code=$1 AND sailors.token=$2 AND rooms.expires>$3`, [code, data.token, now]);
     if (!member) return failure("A sala foi encerrada ou expirou.", 404);
     if (action === "leave") {
@@ -139,17 +143,19 @@ export function createRoomsApi(pool, { career = createCareerApi(pool) } = {}) {
       if (member.seat !== 0) return failure("Somente o anfitrião pode encerrar a regata.", 403);
       if (!member.starts) return failure("A regata ainda não largou.", 409);
       if (member.finished) return failure("A regata desta sala já foi encerrada.", 409);
-      const { rows: sailors } = await pool.query("SELECT seat,id,name,user_id,boat FROM sailors WHERE room=$1 ORDER BY seat", [code]);
+      const { rows: sailors } = await pool.query("SELECT seat,id,name,user_id,boat,track FROM sailors WHERE room=$1 ORDER BY seat", [code]);
       const entries = sailors.map(sailor => {
         const boat = sailor.boat ? JSON.parse(sailor.boat) : null;
         return { seat: sailor.seat, userId: sailor.user_id, name: sailor.name,
-          finish: boat && Number.isFinite(boat.finish) ? boat.finish : null };
+          finish: boat && Number.isFinite(boat.finish) ? boat.finish : null,
+          track: sailor.track ?? null };
       });
       const result = await career.recordRoomResult({
         roomCode: code, settings: JSON.parse(member.settings), entries, at: now });
       if (result.status !== 200) return result;
       const current = await one("SELECT * FROM rooms WHERE code=$1", [code]);
-      return ok({ ...(await view(current, now)), ranked: result.body.ranked, results: result.body.results });
+      return ok({ ...(await view(current, now)), ranked: result.body.ranked,
+        verification: result.body.verification, results: result.body.results });
     }
     if (action === "start" || action === "configure") {
       if (member.seat !== 0) return failure("Somente o anfitrião pode ajustar ou iniciar a regata.", 403);
@@ -158,9 +164,14 @@ export function createRoomsApi(pool, { career = createCareerApi(pool) } = {}) {
       if (!settings) return failure("Confira as condições da raia.", 400);
       const starts = action === "start" ? now + racePreparation : null;
       await pool.query("UPDATE rooms SET starts=$1,settings=$2 WHERE code=$3 AND starts IS NULL", [starts, JSON.stringify(settings), code]);
+      // A trilha de plausibilidade (ADR-0009) zera no comando de largada: posições de antes
+      // da regata ser armada não entram na checagem; a manobra de preparação, que é física,
+      // conta normalmente.
+      if (action === "start") await pool.query("UPDATE sailors SET track=NULL WHERE room=$1", [code]);
     } else if (action !== "sync") return failure("Ação indisponível.", 404);
 
     let boat = null;
+    let track = null;
     if (member.starts && data.boat != null) {
       boat = checkedNumbers(data.boat, boatLimits);
       if (!boat) return failure("Posição inválida.", 400);
@@ -181,8 +192,12 @@ export function createRoomsApi(pool, { career = createCareerApi(pool) } = {}) {
       boat.stage = Math.trunc(boat.stage);
       boat.downSide = Math.sign(boat.downSide);
       boat.finish = Number.isFinite(data.boat.finish) && data.boat.finish >= 0 ? Math.min(10800, data.boat.finish) : null;
+      // Trilha de plausibilidade (ADR-0009): uma amostra por sync, no máximo uma por segundo.
+      track = sampleTrack(member.track ?? null, boat, now,
+        JSON.parse(member.settings).boatClass, integrity);
     }
-    await pool.query("UPDATE sailors SET seen=$1,boat=COALESCE($2,boat) WHERE room=$3 AND token=$4", [now, boat ? JSON.stringify(boat) : null, code, data.token]);
+    await pool.query("UPDATE sailors SET seen=$1,boat=COALESCE($2,boat),track=COALESCE($3,track) WHERE room=$4 AND token=$5",
+      [now, boat ? JSON.stringify(boat) : null, track ? JSON.stringify(track) : null, code, data.token]);
     const current = await one("SELECT * FROM rooms WHERE code=$1", [code]);
     if (!current) return failure("A sala foi encerrada.", 404);
     return ok(await view(current, now));
