@@ -1,0 +1,50 @@
+{
+  "classe": "J/70",
+  "noJogo": false,
+  "estado": "a verificar",
+  "fonte": {
+    "descricao": "Certificado ORC International One Design 2022 do J/70 (VPP 2022 1.04), público no banco da ORC. Velocidades previstas pelo VPP da ORC em água plana; popa com balão assimétrico. O certificado está marcado 'TEST CERTIFICATE - NOT VALID FOR RACING' e NÃO é dado oficial da classe: o valor oficial deve vir da IJ70CA/J Boats pelo portal de licenciamento (#17).",
+    "url": "https://data.orc.org/public/od/2022/j70.od.html",
+    "titular": "ORC (Offshore Racing Congress)",
+    "licenca": "sem licença declarada; certificado público citado com a fonte, não apresentado como oficial",
+    "data": "certificado 2022; consultado em 2026-11-28"
+  },
+  "observacoes": [
+    "J/70 ainda não existe como classe no jogo (#23: entra como classe nova, com issue própria). Esta tabela fica pronta para o primeiro teste de fidelidade da classe.",
+    "ILCA 7 não tem polar ORC pública equivalente: ver data/polares/ilca7.json.",
+    "Vento de referência da ORC é medido a 10 m de altura; dinghies e o jogo usam outra referência — ajuste fino fica para a calibração com a classe."
+  ],
+  "ventoKn": [6, 8, 10, 12, 14, 16, 20],
+  "angulos": [52, 60, 75, 90, 110, 120, 135, 150],
+  "velocidades": [
+    [4.60, 5.53, 6.00, 6.30, 6.47, 6.54, 6.60],
+    [4.88, 5.76, 6.17, 6.53, 6.82, 6.92, 7.00],
+    [5.10, 5.90, 6.32, 6.78, 7.29, 7.62, 7.84],
+    [5.43, 6.23, 6.72, 7.03, 7.38, 8.08, 8.93],
+    [5.51, 6.32, 7.09, 7.81, 8.30, 8.78, 9.72],
+    [5.36, 6.22, 6.94, 7.88, 8.82, 9.47, 10.78],
+    [4.83, 5.89, 6.52, 7.25, 8.21, 9.32, 12.68],
+    [4.12, 5.21, 5.96, 6.46, 7.09, 7.93, 11.01]
+  ],
+  "vmg": {
+    "orca": {
+      "angulo": [43.3, 42.4, 40.2, 38.1, 37.5, 37.6, 38.6],
+      "kn": [3.00, 3.67, 4.18, 4.50, 4.59, 4.60, 4.58]
+    },
+    "popa": {
+      "angulo": [144.8, 148.0, 150.7, 147.8, 144.8, 143.7, 138.8],
+      "kn": [3.57, 4.51, 5.17, 5.60, 6.14, 6.87, 9.53]
+    }
+  },
+  "barco": {
+    "loaM": 6.910,
+    "bocaM": 2.254,
+    "caladoM": 1.383,
+    "deslocamentoKg": 810,
+    "velaMestraM2": 16.12,
+    "genoaM2": 10.00,
+    "balaoAssimetricoM2": 45.64,
+    "tripulacaoMaxKg": 340,
+    "tripulacaoMinKg": 255
+  }
+}

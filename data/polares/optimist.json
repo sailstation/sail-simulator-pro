@@ -1,0 +1,20 @@
+{
+  "classe": "Optimist",
+  "noJogo": true,
+  "classeNoJogo": "optimist",
+  "estado": "pendente: convite à classe",
+  "fonte": {
+    "descricao": "Nenhuma polar pública oficial localizada. A classe Optimist (IODA) não publica polar. Enquanto não houver fonte do titular, a tabela fica vazia e nenhum número de terceiros é usado como referência.",
+    "url": null,
+    "titular": "IODA (International Optimist Dinghy Association)",
+    "licenca": null,
+    "data": "procurado em 2026-11-28"
+  },
+  "quemProcurar": [
+    "IODA: comissão técnica da classe (optimist.org) — convite para fornecer polar oficial ou alvos de velocidade (#17).",
+    "Federações nacionais com programas de formação (ex.: CBVela) podem indicar contatos técnicos da classe."
+  ],
+  "ventoKn": [],
+  "angulos": [],
+  "velocidades": []
+}
