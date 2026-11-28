@@ -99,10 +99,10 @@ async function readBody(req, res, maxBytes = MAX_BODY) {
   return Buffer.concat(chunks);
 }
 
-export function createApp({ pool, deployInfo = "{}", assets = loadAssets(), auth, loginRequired = true, profile, teams, career }) {
+export function createApp({ pool, deployInfo = "{}", assets = loadAssets(), auth, loginRequired = true, profile, teams, career, integrity }) {
   if (!auth) throw new Error("createApp precisa de auth (createAuthApi).");
-  const carreira = career ?? createCareerApi(pool);
-  const rooms = createRoomsApi(pool, { career: carreira });
+  const carreira = career ?? createCareerApi(pool, integrity ? { integrity } : {});
+  const rooms = createRoomsApi(pool, { career: carreira, ...(integrity ? { integrity } : {}) });
   const profiles = profile ?? createProfileApi(pool);
   const equipes = teams ?? createTeamsApi(pool);
 

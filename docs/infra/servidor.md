@@ -122,7 +122,24 @@ sudo -u postgres psql sail_prod -c "UPDATE team_message_reports SET status='reso
 A API fica em `/api/career/*` e exige sessão (401 sem ela) e perfil completo (403 incompleto), mesmo com o login desligado. A tela é `/carreira.html`, alcançada pelo botão "Carreira" no cabeçalho do jogo, ao lado de "Equipe".
 
 - **Modelo** (migração `0005_progressao.sql`): `point_entries` (livro-razão de pontos, **só acréscimo** — o saldo é a soma; nunca UPDATE nem DELETE pela aplicação), `achievements` (provas: `tutorial:<classe>` e `regata-limpa` reportadas pelo cliente, `regatas:<n>` computadas pelo servidor), `license_grants` (licenças conquistadas; concessão automática ao cumprir os requisitos, sem revogação por queda de pontos), `room_results` + `room_result_entries` (quem chegou em que posição; sem FK para `rooms` — a sala expira, o resultado fica). `rooms.finished` marca o encerramento pelo anfitrião e `sailors.user_id` liga a vaga à conta.
-- **Verificação**: enquanto o servidor autoritativo (#10/#18) não existe, pontos e provas nascem com `verification='client'` — só contam regatas encerradas pelo anfitrião, no modo Avançado, com pelo menos 2 participantes. Salas sem `mode` são abertas (`iniciante`) e não pontuam.
+- **Verificação**: só pontuam regatas encerradas pelo anfitrião, no modo Avançado, com pelo menos 2 contas confirmadas distintas. Salas sem `mode` são abertas (`iniciante`) e não pontuam. Desde o ADR-0009, o resultado que passa nas checagens de plausibilidade do servidor sai com `verification='server-plausible'`; os demais seguem `'client'` até o servidor autoritativo (#10) — `'server'` fica reservado para ele.
+
+## Integridade competitiva (ADR-0009)
+
+Primeiro passo da #18 sobre as salas atuais (o servidor ainda não simula a regata):
+
+- **Trilha de plausibilidade** (`sailors.track`, migração `0006_integridade.sql`): zerada no comando de largada; daí em diante, uma amostra de posição por segundo por vaga. Deslocamento incompatível com a velocidade máxima da classe (tabela em `server/integrity.mjs`, derivada da tabela de classes do cliente, margem 1,6 e folga de 30 m — **estimativas "a verificar" contra as polares da #23**) conta violação.
+- **Descarte**: em sala ranqueada, vaga com violação (`velocidade`) ou chegada abaixo de 120 s (`tempo`) sai da classificação — sem posição e sem pontos; as marcas ficam em `room_result_entries.flags`. Sala aberta não descarta ninguém.
+- **Multi-conta**: pontos só para contas confirmadas e sala só ranqueada com 2+ contas confirmadas distintas. Limite por par: 5 regatas ranqueadas por par de contas em 24 h (a excedente fica sem pontos, marca `par`).
+- **Parâmetros por ambiente**: `SAIL_INTEGRITY_MIN_SAMPLES` (8), `SAIL_INTEGRITY_MIN_SAMPLE_MS` (1000), `SAIL_INTEGRITY_MARGIN` (1.6), `SAIL_INTEGRITY_SLACK_M` (30), `SAIL_INTEGRITY_MIN_RACE_S` (120), `SAIL_INTEGRITY_PAIR_LIMIT` (5), `SAIL_INTEGRITY_PAIR_WINDOW_MS` (86400000).
+- **Inspeção de resultados descartados** (moderação, por enquanto via SQL):
+
+```sh
+# resultados com marcas de integridade (descartes e limites de par)
+sudo -u postgres psql sail_prod -c "SELECT res.room, r.name, r.position, r.points, r.flags, to_timestamp(res.created/1000) FROM room_result_entries r JOIN room_results res ON res.id=r.result_id WHERE r.flags <> '{}' ORDER BY res.created DESC LIMIT 50"
+# trilha de uma vaga ainda em sala (violações e amostras)
+sudo -u postgres psql sail_prod -c "SELECT name, track FROM sailors WHERE room='<codigo>' AND track IS NOT NULL"
+```
 - **Elegibilidade**: criar/entrar em sala no modo Avançado de classe com categoria avançada (420, Lightning, Star, 29er, 49er, J/24, Nacra 17, SailGP) exige a licença correspondente, verificada no servidor. O catálogo de classes e a escada de licenças são constantes de `server/career.mjs`; a tabela de pontos é configurável na criação da API (`pointsFor`).
 - **Moderação (manual, por enquanto)** — ajuste de pontos é um lançamento novo no livro-razão (nunca UPDATE); a concessão automática reavalia a escada no próximo evento da conta (ou na próxima consulta à carreira):
 

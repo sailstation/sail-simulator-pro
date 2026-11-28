@@ -1,10 +1,14 @@
 // Carreira do velejador (ADR-0008, issues #35/#36): catálogo versionado de classes e licenças,
 // livro-razão de pontos só de acréscimo, provas (conquistas) e elegibilidade de salas ranqueadas.
-// Os resultados vêm dos clientes (não autoritativos — #18/#10): todo lançamento e toda prova
-// fica com verification='client' até existir servidor autoritativo; a troca muda a marca dos
-// fatos novos, não o esquema. Ajuste manual de pontos e revogação de licença são por SQL
-// documentado em docs/infra/servidor.md. Tudo exige sessão e perfil completo (gate no main.mjs).
+// Os resultados vêm dos clientes (não autoritativos — #18/#10): lançamentos e provas ficam com
+// verification='client' até existir servidor autoritativo, EXCETO quando o resultado passa nas
+// checagens de plausibilidade do servidor (ADR-0009, integrity.mjs) — aí saem como
+// 'server-plausible'. Resultado implausível é descartado do ranqueado; pontos exigem contas
+// confirmadas distintas e respeitam o limite por par de jogadores. Ajuste manual de pontos e
+// revogação de licença são por SQL documentado em docs/infra/servidor.md. Tudo exige sessão e
+// perfil completo (gate no main.mjs).
 import { randomUUID } from "node:crypto";
+import { INTEGRITY, raceTimePlausible, trackValidated } from "./integrity.mjs";
 
 const ok = body => ({ status: 200, body });
 const failure = (error, status, extra) => ({ status, body: { error, ...extra } });
@@ -71,7 +75,7 @@ function reportable(id) {
 // barcos classificados leva N pontos, decrescendo de 1 até o último, que leva 1.
 const defaultPointsFor = (position, fleet) => Math.max(1, fleet - position + 1);
 
-export function createCareerApi(pool, { now = () => Date.now(), pointsFor = defaultPointsFor } = {}) {
+export function createCareerApi(pool, { now = () => Date.now(), pointsFor = defaultPointsFor, integrity = INTEGRITY } = {}) {
   const one = async (text, params) => (await pool.query(text, params)).rows[0] ?? null;
 
   // Falha devolvida dentro da transação faz ROLLBACK (mesmo padrão das equipes, ADR-0007).
@@ -162,52 +166,121 @@ export function createCareerApi(pool, { now = () => Date.now(), pointsFor = defa
 
   // Encerramento da regata pelo anfitrião (chamado por rooms.mjs): grava o resultado esportivo,
   // lança os pontos de quem pontua e computa os marcos de regatas. `entries` são as vagas
-  // presentes no encerramento: { seat, userId, name, finish } (finish em segundos ou null).
+  // presentes no encerramento: { seat, userId, name, finish, track } (finish em segundos ou
+  // null; track é a trilha de plausibilidade do ADR-0009 ou null).
   // A trava é o próprio UPDATE de rooms.finished: duas chamadas simultâneas não duplicam nada.
+  //
+  // Integridade (ADR-0009, #18 parcial), só com pontos em jogo (sala ranqueada):
+  // - descarte: violação de velocidade na trilha ('velocidade') ou chegada mais rápida que o
+  //   mínimo físico ('tempo') tiram a vaga da classificação — sem posição e sem pontos;
+  // - contas: pontos só para contas confirmadas, e a sala só ranqueia com pelo menos 2 contas
+  //   confirmadas distintas (mitigação de multi-conta);
+  // - par de jogadores: quem já somou `pairLimit` regatas ranqueadas com outro participante na
+  //   janela fica sem pontos nesta ('par'), contra farming entre contas combinadas;
+  // - verificação: com todos os pontuadores de trilha validada, o resultado sai
+  //   'server-plausible'; nos demais casos segue 'client' (e 'server' virá com a #10).
   async function recordRoomResult({ roomCode, settings, entries, at }) {
     return tx(async client => {
       const q = client.query.bind(client);
       const { rowCount } = await q("UPDATE rooms SET finished=$2 WHERE code=$1 AND finished IS NULL", [roomCode, at]);
       if (!rowCount) return failure("A regata desta sala já foi encerrada.", 409);
       const mode = settings.mode === "avancado" ? "avancado" : "iniciante";
-      const finishers = entries.filter(entry => Number.isFinite(entry.finish))
+      const candidates = mode === "avancado" && entries.length >= 2;
+      // Contas confirmadas entre os participantes (o cadastro não confirmado não pontua).
+      const userIds = [...new Set(entries.map(entry => entry.userId).filter(Boolean))];
+      const confirmed = new Set(userIds.length
+        ? (await q("SELECT id FROM users WHERE id = ANY($1) AND confirmed IS NOT NULL", [userIds])).rows.map(row => row.id)
+        : []);
+      const confirmedAccounts = new Set(entries
+        .map(entry => entry.userId).filter(id => id && confirmed.has(id)));
+      const ranked = candidates && confirmedAccounts.size >= 2;
+      // Descarte de resultados implausíveis (só com pontos em jogo; em sala aberta o
+      // resultado é só registro esportivo e nada é descartado).
+      const flagsOf = entry => {
+        const flags = [];
+        if (!candidates) return flags;
+        if (entry.track && entry.track.violations > 0) flags.push("velocidade");
+        if (Number.isFinite(entry.finish) && !raceTimePlausible(entry.finish, integrity)) flags.push("tempo");
+        return flags;
+      };
+      const flagsBySeat = new Map(entries.map(entry => [entry.seat, flagsOf(entry)]));
+      const finishers = entries
+        .filter(entry => Number.isFinite(entry.finish) && flagsBySeat.get(entry.seat).length === 0)
         .sort((a, b) => a.finish - b.finish || a.seat - b.seat);
       const positionOf = new Map(finishers.map((entry, index) => [entry.seat, index + 1]));
       const fleet = finishers.length;
-      // Pontos ranqueados (ADR-0008): só modo Avançado, com pelo menos 2 participantes, e a
-      // verificação fica 'client' até o servidor autoritativo (#10/#18).
-      const ranked = mode === "avancado" && entries.length >= 2;
-      const resultId = randomUUID();
-      await q("INSERT INTO room_results(id,room,boat_class,mode,humans,verification,created) VALUES($1,$2,$3,$4,$5,'client',$6)",
-        [resultId, roomCode, settings.boatClass, mode, entries.length, at]);
-      const results = [];
-      for (const entry of entries) {
-        const position = positionOf.get(entry.seat) ?? null;
-        const points = ranked && position !== null && entry.userId ? pointsFor(position, fleet) : 0;
-        await q("INSERT INTO room_result_entries(result_id,seat,user_id,name,position,finish,points) VALUES($1,$2,$3,$4,$5,$6,$7)",
-          [resultId, entry.seat, entry.userId, entry.name, position, position !== null ? entry.finish : null, points]);
-        if (points > 0) {
-          await q("INSERT INTO point_entries(user_id,points,source,source_ref,reason,verification,created) VALUES($1,$2,'room',$3,$4,'client',$5)",
-            [entry.userId, points, resultId, `Regata ${settings.boatClass} (${fleet} ${fleet === 1 ? "barco" : "barcos"}): P${position}`, at]);
+      // Pontos provisórios por vaga; o limite por par pode zerar alguns abaixo.
+      const scored = entries.map(entry => ({
+        entry,
+        position: positionOf.get(entry.seat) ?? null,
+        points: ranked && positionOf.has(entry.seat) && entry.userId && confirmed.has(entry.userId)
+          ? pointsFor(positionOf.get(entry.seat), fleet) : 0
+      }));
+      // Limite por par de jogadores (anti-farming): conta as regatas ranqueadas recentes em
+      // que cada par de pontuadores já esteve junto, incluindo esta.
+      const recipients = scored.filter(row => row.points > 0);
+      if (recipients.length >= 2) {
+        const since = at - integrity.pairWindowMs;
+        for (let i = 0; i < recipients.length; i++) {
+          for (let j = i + 1; j < recipients.length; j++) {
+            const a = recipients[i].entry.userId, b = recipients[j].entry.userId;
+            if (a === b) continue; // duas vagas da mesma conta não formam par
+            const { rows: [pair] } = await q(
+              `SELECT count(DISTINCT res.id)::int AS n FROM room_results res
+               JOIN room_result_entries ra ON ra.result_id = res.id AND ra.user_id = $1
+               JOIN room_result_entries rb ON rb.result_id = res.id AND rb.user_id = $2
+               WHERE res.mode='avancado' AND res.created > $3`, [a, b, since]);
+            if (pair.n + 1 > integrity.pairLimit) {
+              for (const row of [recipients[i], recipients[j]]) {
+                if (row.points > 0) {
+                  row.points = 0;
+                  flagsBySeat.get(row.entry.seat).push("par");
+                }
+              }
+            }
+          }
         }
-        results.push({ seat: entry.seat, name: entry.name, position, finish: position !== null ? entry.finish : null, points });
+      }
+      // Verificação do resultado: todos os pontuadores com trilha validada → 'server-plausible'.
+      const finalScored = scored.filter(row => row.points > 0);
+      const verification = ranked && finalScored.length >= 1 &&
+        finalScored.every(row => trackValidated(row.entry.track, integrity))
+        ? "server-plausible" : "client";
+      const resultId = randomUUID();
+      await q("INSERT INTO room_results(id,room,boat_class,mode,humans,verification,created) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        [resultId, roomCode, settings.boatClass, mode, entries.length, verification, at]);
+      const results = [];
+      for (const { entry, position, points } of scored) {
+        const flags = flagsBySeat.get(entry.seat);
+        // Descarte ('velocidade'/'tempo') tira a vaga da classificação; 'par' só zera pontos.
+        const discarded = flags.some(flag => flag !== "par");
+        const finalPosition = discarded ? null : position;
+        const finalFinish = discarded || position === null ? null : entry.finish;
+        await q("INSERT INTO room_result_entries(result_id,seat,user_id,name,position,finish,points,flags) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+          [resultId, entry.seat, entry.userId, entry.name, finalPosition, finalFinish, points, flags]);
+        if (points > 0) {
+          await q("INSERT INTO point_entries(user_id,points,source,source_ref,reason,verification,created) VALUES($1,$2,'room',$3,$4,$5,$6)",
+            [entry.userId, points, resultId, `Regata ${settings.boatClass} (${fleet} ${fleet === 1 ? "barco" : "barcos"}): P${finalPosition}`, verification, at]);
+        }
+        results.push({ seat: entry.seat, name: entry.name, position: finalPosition, finish: finalFinish, points, flags });
       }
       // Marcos de regatas completas no Avançado: a contagem sai dos resultados gravados.
       if (mode === "avancado") {
         for (const entry of entries) {
           if (!entry.userId || !Number.isFinite(entry.finish)) continue;
+          if (flagsBySeat.get(entry.seat).some(f => f !== "par")) continue; // descartado não conta marco
           const { rows: [count] } = await q(
             `SELECT count(*)::int AS n FROM room_result_entries r
              JOIN room_results res ON res.id = r.result_id
              WHERE r.user_id=$1 AND r.finish IS NOT NULL AND res.mode='avancado'`, [entry.userId]);
           for (const milestone of RACE_MILESTONES.filter(m => m <= count.n)) {
-            await q("INSERT INTO achievements(user_id,achievement,source,verification,created) VALUES($1,$2,'room','client',$3) ON CONFLICT DO NOTHING",
-              [entry.userId, `regatas:${milestone}`, at]);
+            await q("INSERT INTO achievements(user_id,achievement,source,verification,created) VALUES($1,$2,'room',$3,$4) ON CONFLICT DO NOTHING",
+              [entry.userId, `regatas:${milestone}`, verification, at]);
           }
         }
       }
       for (const entry of entries) if (entry.userId) await ensureLicenses(q, entry.userId);
-      return ok({ ranked, results });
+      return ok({ ranked, verification, results });
     });
   }
 

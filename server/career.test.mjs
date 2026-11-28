@@ -10,10 +10,11 @@ import { migrate } from "./db.mjs";
 import { createApp } from "./main.mjs";
 import { createAuthApi, LIMITS } from "./auth.mjs";
 import { createCareerApi, CLASSES, LICENSES, RACE_MILESTONES, achievementName } from "./career.mjs";
+import { INTEGRITY } from "./integrity.mjs";
 import { createPow, leadingZeroBits } from "./pow.mjs";
 import { createTestSchema } from "../scripts/testdb.mjs";
 
-let testdb, pool, server, base, openServer, openBase, tableServer, tableBase;
+let testdb, pool, server, base, openServer, openBase, tableServer, tableBase, integrityServer, integrityBase;
 
 before(async () => {
   testdb = await createTestSchema();
@@ -33,16 +34,23 @@ before(async () => {
   tableServer = createApp({ pool, deployInfo: "{}", auth,
     career: createCareerApi(pool, { pointsFor: () => 7 }) });
   tableServer.listen(0, "127.0.0.1");
-  await Promise.all([once(server, "listening"), once(openServer, "listening"), once(tableServer, "listening")]);
+  // Integridade (ADR-0009) com parâmetros de teste: amostras sem espera (minSampleMs 0),
+  // trilha validada com 3 amostras e limite de 2 regatas ranqueadas por par de contas.
+  integrityServer = createApp({ pool, deployInfo: "{}", auth,
+    integrity: { ...INTEGRITY, minSampleMs: 0, minSamples: 3, pairLimit: 2 } });
+  integrityServer.listen(0, "127.0.0.1");
+  await Promise.all([once(server, "listening"), once(openServer, "listening"), once(tableServer, "listening"), once(integrityServer, "listening")]);
   base = `http://127.0.0.1:${server.address().port}`;
   openBase = `http://127.0.0.1:${openServer.address().port}`;
   tableBase = `http://127.0.0.1:${tableServer.address().port}`;
+  integrityBase = `http://127.0.0.1:${integrityServer.address().port}`;
 });
 
 after(async () => {
   server.close();
   openServer.close();
   tableServer.close();
+  integrityServer.close();
   await testdb.drop();
 });
 
@@ -258,7 +266,7 @@ test("encerrar regata avançada: posições por tempo, pontos por posição e fl
   const ana = await velejador("Ana Regata");
   const beto = await velejador("Beto Regata");
   const avancada = { ...settings, boatClass: "optimist", mode: "avancado" };
-  const [status, encerrada] = await correr(ana, beto, avancada, { 0: 100.5, 1: 120 });
+  const [status, encerrada] = await correr(ana, beto, avancada, { 0: 400.5, 1: 430 });
   assert.equal(status, 200);
   assert.equal(encerrada.ranked, true);
   assert.equal(typeof encerrada.finished, "number");
@@ -293,7 +301,7 @@ test("sala iniciante registra o resultado mas não pontua; solo no Avançado tam
 test("quem não cruza a linha fica sem posição e sem pontos", async () => {
   const ana = await velejador("Ana Chegada");
   const beto = await velejador("Beto Abandono");
-  const [status, encerrada] = await correr(ana, beto, { ...settings, boatClass: "optimist", mode: "avancado" }, { 0: 75, 1: null });
+  const [status, encerrada] = await correr(ana, beto, { ...settings, boatClass: "optimist", mode: "avancado" }, { 0: 300, 1: null });
   assert.equal(status, 200);
   assert.deepEqual(encerrada.results.map(r => [r.position, r.points]), [[1, 1], [null, 0]],
     "flotilha de 1 classificado: vencedora leva 1");
@@ -318,7 +326,7 @@ test("encerramento: só o anfitrião, só depois da largada, e uma única vez", 
 test("tabela de pontos é configurável", async () => {
   const ana = await velejador("Ana Tabela");
   const beto = await velejador("Beto Tabela");
-  const [status, encerrada] = await correr(ana, beto, { ...settings, boatClass: "optimist", mode: "avancado" }, { 0: 60, 1: 70 }, tableBase);
+  const [status, encerrada] = await correr(ana, beto, { ...settings, boatClass: "optimist", mode: "avancado" }, { 0: 300, 1: 320 }, tableBase);
   assert.equal(status, 200);
   assert.deepEqual(encerrada.results.map(r => r.points), [7, 7], "pointsFor injetado vale 7 para todos");
 });
@@ -368,7 +376,7 @@ test("marcos de regatas acumulam entre salas e o livro-razão nunca é reescrito
   const beto = await velejador("Beto Marina");
   const avancada = { ...settings, boatClass: "optimist", mode: "avancado" };
   for (let i = 0; i < 3; i++) {
-    const [status] = await correr(ana, beto, avancada, { 0: 50 + i, 1: 60 + i });
+    const [status] = await correr(ana, beto, avancada, { 0: 300 + i, 1: 360 + i });
     assert.equal(status, 200);
   }
   const [, carreira] = await career("get", {}, ana.cookie);
@@ -387,4 +395,120 @@ test("constantes do domínio coerentes: marcos incluem os exigidos pelas licenç
       if (tutorial) assert.ok(CLASSES.some(c => c.id === tutorial[1]), `${id} é classe do catálogo`);
     }
   }
+});
+
+// --- integridade competitiva (ADR-0009, issue #18 — primeiro passo) ------------------------------
+// Servidor com integridade de teste (integrityBase): amostras sem espera, trilha validada com
+// 3 amostras, limite de 2 regatas ranqueadas por par de contas em 24 h.
+
+// Corrida com trilha: cada participante sincroniza 4 posições (10 m por amostra — plausível
+// até para a classe mais lenta, com a folga de 30 m) e a última leva o tempo de chegada.
+// `jumps` mapeia índice do participante para uma posição absurda na última amostra (teleporte).
+async function correrComTrilha(host, guest, roomSettings, finishes, { jumps = {} } = {}) {
+  const app = integrityBase;
+  const [s1, sala] = await rooms("create", { name: host.name, settings: roomSettings }, host.cookie, app);
+  assert.equal(s1, 200);
+  const [s2, guestRoom] = await rooms("join", { code: sala.code, name: guest.name }, guest.cookie, app);
+  assert.equal(s2, 200);
+  assert.equal((await rooms("start", { code: sala.code, token: sala.token }, host.cookie, app))[0], 200);
+  const tokens = [sala.token, guestRoom.token];
+  for (let i = 0; i < 4; i++) {
+    for (const [index, finish] of Object.entries(finishes)) {
+      const baseX = Number(index) * 1000 + 10 * (i + 1);
+      const x = i === 3 && jumps[index] !== undefined ? jumps[index] : baseX;
+      const boatSample = { ...boat(), x, y: 0, ...(i === 3 ? { finish } : {}) };
+      const [s3] = await rooms("sync", { code: sala.code, token: tokens[index], boat: boatSample }, host.cookie, app);
+      assert.equal(s3, 200);
+    }
+  }
+  const [s4, encerrada] = await rooms("finish", { code: sala.code, token: sala.token }, host.cookie, app);
+  return [s4, encerrada, sala];
+}
+
+test("trilha validada: pontos e resultado saem como server-plausible", async () => {
+  const ana = await velejador("Ana Trilha");
+  const beto = await velejador("Beto Trilha");
+  const [status, encerrada, sala] = await correrComTrilha(ana, beto,
+    { ...settings, boatClass: "optimist", mode: "avancado" }, { 0: 300, 1: 330 });
+  assert.equal(status, 200);
+  assert.equal(encerrada.ranked, true);
+  assert.equal(encerrada.verification, "server-plausible");
+  assert.deepEqual(encerrada.results.map(r => [r.position, r.points, r.flags]), [[1, 2, []], [2, 1, []]]);
+  const { rows: [result] } = await pool.query("SELECT verification FROM room_results WHERE room=$1", [sala.code]);
+  assert.equal(result.verification, "server-plausible");
+  const [, carreira] = await career("get", {}, ana.cookie);
+  assert.equal(carreira.history[0].verification, "server-plausible");
+  assert.equal(carreira.achievements.find(a => a.id === "regatas:1").verification, "server-plausible",
+    "marco computado de resultado verificado herda a marca");
+});
+
+test("teleporte descarta a vaga do infrator; o adversário limpo pontua", async () => {
+  const ana = await velejador("Ana Limpa");
+  const beto = await velejador("Beto Teleporte");
+  const [status, encerrada, sala] = await correrComTrilha(ana, beto,
+    { ...settings, boatClass: "optimist", mode: "avancado" }, { 0: 300, 1: 250 }, { jumps: { 1: 9000 } });
+  assert.equal(status, 200);
+  assert.deepEqual(encerrada.results.map(r => [r.position, r.points]),
+    [[1, 1], [null, 0]], "quem teleportou some da classificação, mesmo com o menor tempo");
+  assert.deepEqual(encerrada.results[1].flags, ["velocidade"]);
+  const { rows } = await pool.query(
+    "SELECT position, points, flags FROM room_result_entries r JOIN room_results res ON res.id=r.result_id WHERE res.room=$1 ORDER BY seat", [sala.code]);
+  assert.deepEqual(rows.map(r => [r.position, r.points, r.flags]), [[1, 1, []], [null, 0, ["velocidade"]]]);
+  assert.equal((await career("get", {}, beto.cookie))[1].points, 0, "infrator sem pontos");
+  assert.equal((await career("get", {}, ana.cookie))[1].points, 1);
+});
+
+test("chegada mais rápida que o mínimo físico é descartada", async () => {
+  const ana = await velejador("Ana Foguete");
+  const beto = await velejador("Beto Real");
+  const [, encerrada] = await correrComTrilha(ana, beto,
+    { ...settings, boatClass: "optimist", mode: "avancado" }, { 0: 30, 1: 300 });
+  assert.deepEqual(encerrada.results.map(r => [r.position, r.points]), [[null, 0], [1, 1]]);
+  assert.deepEqual(encerrada.results[0].flags, ["tempo"]);
+});
+
+test("duas vagas da mesma conta não formam sala ranqueada", async () => {
+  const ana = await velejador("Ana Dupla");
+  const app = integrityBase;
+  const [s1, sala] = await rooms("create", { name: "Ana 1", settings: { ...settings, boatClass: "optimist", mode: "avancado" } }, ana.cookie, app);
+  assert.equal(s1, 200);
+  const [s2, segunda] = await rooms("join", { code: sala.code, name: "Ana 2" }, ana.cookie, app);
+  assert.equal(s2, 200, "a mesma conta pode ocupar duas vagas (treino), mas...");
+  assert.equal((await rooms("start", { code: sala.code, token: sala.token }, ana.cookie, app))[0], 200);
+  for (const [token, finish] of [[sala.token, 300], [segunda.token, 330]]) {
+    assert.equal((await rooms("sync", { code: sala.code, token, boat: { ...boat(), finish } }, ana.cookie, app))[0], 200);
+  }
+  const [s4, encerrada] = await rooms("finish", { code: sala.code, token: sala.token }, ana.cookie, app);
+  assert.equal(s4, 200);
+  assert.equal(encerrada.ranked, false, "...não pontua: pontos exigem 2 contas confirmadas distintas");
+  assert.deepEqual(encerrada.results.map(r => r.points), [0, 0]);
+  assert.equal((await career("get", {}, ana.cookie))[1].points, 0);
+});
+
+test("limite por par de jogadores: a terceira regata do mesmo par em 24 h não pontua", async () => {
+  const ana = await velejador("Ana Par");
+  const beto = await velejador("Beto Par");
+  const avancada = { ...settings, boatClass: "optimist", mode: "avancado" };
+  for (let i = 0; i < 2; i++) {
+    const [, encerrada] = await correr(ana, beto, avancada, { 0: 300 + i, 1: 360 + i }, integrityBase);
+    assert.deepEqual(encerrada.results.map(r => r.points), [2, 1], `regata ${i + 1} pontua`);
+  }
+  const [, terceira] = await correr(ana, beto, avancada, { 0: 310, 1: 370 }, integrityBase);
+  assert.deepEqual(terceira.results.map(r => [r.position, r.points]),
+    [[1, 0], [2, 0]], "posições contam, pontos não");
+  assert.deepEqual(terceira.results.map(r => r.flags), [["par"], ["par"]]);
+  const [, carreira] = await career("get", {}, ana.cookie);
+  assert.equal(carreira.points, 4, "só as duas primeiras regatas pontuaram");
+});
+
+test("sala aberta não descarta ninguém: o resultado é só registro esportivo", async () => {
+  const ana = await velejador("Ana Aberta");
+  const beto = await velejador("Beto Aberto");
+  const [, encerrada, sala] = await correrComTrilha(ana, beto,
+    { ...settings, boatClass: "optimist" }, { 0: 30, 1: 40 }, { jumps: { 0: 9000 } });
+  assert.equal(encerrada.ranked, false);
+  assert.deepEqual(encerrada.results.map(r => [r.position, r.points, r.flags]),
+    [[1, 0, []], [2, 0, []]], "sem pontos em jogo, nada é descartado");
+  const { rows: [result] } = await pool.query("SELECT verification FROM room_results WHERE room=$1", [sala.code]);
+  assert.equal(result.verification, "client");
 });
