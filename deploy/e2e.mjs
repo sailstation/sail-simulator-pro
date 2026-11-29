@@ -33,7 +33,9 @@ const solve = ({ challenge, signature }) => {
 // Sem sessão, nada abre.
 ok((await fetch(`${base}/`, { redirect: "manual" })).status === 302, "site sem sessão redireciona para a entrada");
 ok((await call("rooms", "create", { name: "x", settings: {} }))[0] === 401, "API de salas exige sessão");
+ok((await call("weather", "get", { venue: "central" }))[0] === 401, "API de vento exige sessão");
 ok((await fetch(`${base}/login.html`)).status === 200, "tela de entrada abre sem sessão");
+ok((await fetch(`${base}/creditos.html`)).status === 200, "créditos e fontes de dados abrem sem sessão");
 
 // Cadastro, confirmação (rota de teste) e login.
 const email = `e2e-${Date.now()}@teste.invalid`;
@@ -132,6 +134,33 @@ ok((await call("rooms", "sync", { code: h.code, token: guests[0].token, boat: { 
 const [, view] = await call("rooms", "sync", { code: h.code, token: h.token }); const rec = view.players.find(p => p.id === guests[0].id);
 ok(rec.boat.x === 7 && rec.boat.y === -19 && rec.token === undefined, "posição preservada e token oculto");
 for (const g of guests) await call("rooms", "leave", { code: h.code, token: g.token }); await call("rooms", "leave", { code: h.code, token: h.token });
+
+// Vento real (ADR-0011): a API responde com o contrato completo quando há ciclo ingerido e
+// com motivo claro quando não há; a sala padrão (sem weatherSource) fica manual e intacta.
+const [sVento, vento] = await call("weather", "get", { venue: "central" });
+ok(sVento === 200 && typeof vento.available === "boolean", "API de vento responde com sessão");
+if (vento.available) {
+  ok(vento.wind.speedKn >= 0 && vento.wind.dirFromDeg >= 0 && vento.wind.dirFromDeg < 360 && vento.gust.speedKn >= vento.wind.speedKn,
+    "vento real com velocidade, direção e rajada coerentes");
+  ok(vento.model.kind === "forecast" && /NOAA/.test(vento.attribution), "previsão de modelo com atribuição");
+} else {
+  ok(/[Ss]em dados reais/.test(vento.reason), "sem dados reais: motivo claro na resposta");
+}
+ok((await call("weather", "get", { venue: "lua" }))[0] === 400, "raia desconhecida recusada no vento");
+const [sManual, salaManual] = await call("rooms", "create", { name: "Teste E2E", settings });
+ok(sManual === 200 && !("weatherSource" in salaManual.settings) && salaManual.settings.weather.wind === settings.weather.wind,
+  "sala sem weatherSource segue byte a byte como antes");
+await call("rooms", "leave", { code: salaManual.code, token: salaManual.token });
+const [sReal, salaReal] = await call("rooms", "create", { name: "Teste E2E", settings: { ...settings, weatherSource: "real" } });
+if (vento.available) {
+  ok(sReal === 200 && salaReal.settings.weatherSource === "real" && salaReal.settings.weather.gust >= salaReal.settings.weather.wind,
+    "sala com vento real criada com rajada cobrindo o vento");
+  if (sReal === 200) await call("rooms", "leave", { code: salaReal.code, token: salaReal.token });
+} else {
+  ok(sReal === 409 && /Sem dados reais/.test(salaReal.error), "sala com vento real sem dados: recusa clara");
+}
+ok((await call("rooms", "create", { name: "Teste E2E", settings: { ...settings, weatherSource: "chute" } }))[0] === 400,
+  "weatherSource inválido recusado");
 
 // Carreira (ADR-0008): consulta, prova reportada pelo cliente, sala ranqueada de classe
 // avançada recusada para iniciante, sala aberta aceita e pontos por regata avançada encerrada.

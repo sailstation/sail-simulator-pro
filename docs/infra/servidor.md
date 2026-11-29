@@ -32,9 +32,9 @@ As portas HTTP redirecionam para HTTPS e atendem a validação ACME. O Caddy ren
 | Releases | `/opt/sail/releases/<commit>` (as 10 mais recentes), `/opt/sail/{prod,test}/current` |
 | Estado do deploy | `/opt/sail/state/` (`prod.sha`, `prod.failed`, `test.sha`, `test.refs`) |
 | Migrações do banco | `db/migrations/` na release, aplicadas na partida do serviço e registradas em `_migrations`; `/opt/sail/schema` (fonte: `deploy/postgres/`) só para o adaptador legado |
-| Serviços | `sail@prod`, `sail@test`, `caddy`, `postgresql` |
+| Serviços | `sail@prod`, `sail@test`, `sail-weather@prod.timer`, `sail-weather@test.timer`, `caddy`, `postgresql` |
 
-Usuários: `sail-build` roda testes e build sem rede e sem acesso aos dados (a etapa `npm ci` de releases nativas roda antes, com rede, em sandbox separado) e é dono do banco `sail_ci`, usado pelos testes do backend nativo no deploy; `sail-prod` e `sail-test` rodam cada ambiente e são donos do próprio banco.
+Usuários: `sail-build` roda testes e build sem rede e sem acesso aos dados (a etapa `npm ci` de releases nativas roda antes, com rede, em sandbox separado) e é dono do banco `sail_ci`, usado pelos testes do backend nativo no deploy; `sail-prod` e `sail-test` rodam cada ambiente e são donos do próprio banco; `sail-weather` roda só a ingestão de vento (ADR-0011), com papel PostgreSQL próprio que acessa apenas as tabelas de vento.
 
 ## Formatos de release (transição do ADR-0004)
 
@@ -166,6 +166,29 @@ O deploy ativa a release nova **antes** de aplicar a infra do commit, e o `app_h
 3. **Quando o SMTP for configurado** no `prod.secrets.env` e o serviço reiniciar, o login liga sozinho. A partir daí `/api/rooms/sync` responde 401 sem sessão, que o `deploy.sh` e o `infra-apply.sh` novos aceitam — deploys e mudanças de infra seguintes seguem normais.
 
 O mesmo cenário está coberto em `scripts/pg-test.sh` (sonda do deploy antigo contra o processo real sem SMTP).
+
+## Vento real (ADR-0011)
+
+O vento das salas pode vir da previsão ingerida do modelo NOAA GFS 0,25° (domínio público, via filtro do NOMADS — a fonte tem AAAA e atende a VM só-IPv6). O backend do jogo nunca acessa a internet por causa do vento: lê apenas o PostgreSQL.
+
+- **Ingestão**: `sail-weather@prod.timer` e `sail-weather@test.timer` disparam `sail-weather@<ambiente>.service` de hora em hora (com `RandomizedDelaySec`). O serviço roda `/opt/sail/bin/weather-run.sh <ambiente>`, que executa `server/weather-ingest.mjs` da release atual (release antiga sem o script: sai 0 sem fazer nada). O script procura o ciclo mais recente (00/06/12/18 UTC) com f048 publicado, baixa só a caixa das raias (margem de 1°, ~350 pontos × 49 horários), grava em `weather_points` (upsert por ciclo), registra origem e resultado em `weather_cycles` e poda validades com mais de 6 h (`weather_cycles` fica 2 semanas). Falha não apaga o último ciclo bom.
+- **Usuário e papel**: usuário de sistema `sail-weather` (sem shell), papel PostgreSQL `sail-weather` com `CONNECT` nos dois bancos e grants só em `weather_venues`/`weather_points`/`weather_cycles` (concedidos pela migração `0007_vento_real.sql` e reforçados, idempotentes, pelo `install.sh`). É a única unit do projeto que fala com uma fonte externa; as units `sail@` mantêm o perfil atual porque o SMTP do login precisa de saída.
+- **API**: `POST /api/weather/get {venue, at?}` com a mesma regra de acesso das salas. Sem ciclo ingerido (ou previsão vencida há mais de 1 h), responde `available:false` com o motivo; salas com `settings.weatherSource:"real"` são recusadas com mensagem clara nesse caso, e o modo padrão (`"manual"`) não muda nada. Atribuição em toda resposta e em `/creditos.html` (pública).
+- **Operação**:
+
+```sh
+systemctl list-timers 'sail-weather@*'          # próximos disparos
+journalctl -u sail-weather@prod -n 30           # últimas ingestões
+sudo -u postgres psql sail_prod -c "SELECT to_timestamp(cycle/1000), status, points, detail FROM weather_cycles ORDER BY cycle DESC LIMIT 5"
+sudo -u postgres psql sail_prod -c "SELECT count(*), to_timestamp(min(valid)/1000), to_timestamp(max(valid)/1000) FROM weather_points"
+# desligar a ingestão (a API passa a responder available:false quando a previsão vencer;
+# as salas seguem no modo manual):
+sudo systemctl disable --now sail-weather@prod.timer sail-weather@test.timer
+# religar:
+sudo systemctl enable --now sail-weather@prod.timer sail-weather@test.timer
+```
+
+- **Sem NAT64**: se um dia a fonte perder o AAAA, a ativação depende de NAT64/proxy da cooperativa (decisão humana); até lá o sistema funciona em modo "sem dados reais".
 
 ## Operação
 

@@ -1,5 +1,6 @@
 // Servidor do Sail Simulator Pro: estáticos de dist/, API /api/auth/*, /api/profile/*,
-// /api/teams/*, /api/career/* e /api/rooms/* e /__deploy (ADR-0004 a ADR-0008). Com o
+// /api/teams/*, /api/career/*, /api/weather/get (ADR-0011) e /api/rooms/* e /__deploy
+// (ADR-0004 a ADR-0008). Com o
 // login obrigatório ligado, sem sessão válida o site redireciona para /login.html e a API
 // responde 401; com sessão e perfil incompleto (nome, país e clube — a foto é opcional,
 // ADR-0006), os estáticos do jogo redirecionam para /perfil.html e as APIs de salas, de
@@ -22,6 +23,7 @@ import { createTeamsApi } from "./teams.mjs";
 import { createCareerApi } from "./career.mjs";
 import { createPow } from "./pow.mjs";
 import { createMailer } from "./mail.mjs";
+import { createWeatherApi } from "./weather.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MAX_BODY = 64 * 1024;
@@ -35,8 +37,9 @@ const MIME = {
   webp: "image/webp",
   png: "image/png"
 };
-// Únicos caminhos servidos sem sessão: a tela de entrada e os assets dela.
-const PUBLIC_PATHS = new Set(["/login.html", "/login.css", "/login.js", "/sail-simulator-pro-splash.webp"]);
+// Únicos caminhos servidos sem sessão: a tela de entrada e os assets dela, e os créditos das
+// fontes de dados (ADR-0011: atribuição visível a qualquer pessoa).
+const PUBLIC_PATHS = new Set(["/login.html", "/login.css", "/login.js", "/sail-simulator-pro-splash.webp", "/creditos.html"]);
 // Com sessão mas perfil incompleto (ADR-0006), só a tela de perfil e os assets dela abrem.
 const PROFILE_PATHS = new Set(["/perfil.html", "/perfil.js", "/perfil.css"]);
 const SECURITY_HEADERS = {
@@ -108,10 +111,11 @@ async function readBody(req, res, maxBytes = MAX_BODY) {
   return Buffer.concat(chunks);
 }
 
-export function createApp({ pool, deployInfo = "{}", assets = loadAssets(), auth, loginRequired = true, profile, teams, career, integrity }) {
+export function createApp({ pool, deployInfo = "{}", assets = loadAssets(), auth, loginRequired = true, profile, teams, career, integrity, weather }) {
   if (!auth) throw new Error("createApp precisa de auth (createAuthApi).");
+  const vento = weather ?? createWeatherApi(pool);
   const carreira = career ?? createCareerApi(pool, integrity ? { integrity } : {});
-  const rooms = createRoomsApi(pool, { career: carreira, ...(integrity ? { integrity } : {}) });
+  const rooms = createRoomsApi(pool, { career: carreira, weather: vento, ...(integrity ? { integrity } : {}) });
   const profiles = profile ?? createProfileApi(pool);
   const equipes = teams ?? createTeamsApi(pool);
 
@@ -250,6 +254,25 @@ export function createApp({ pool, deployInfo = "{}", assets = loadAssets(), auth
     }
   }
 
+  // API de vento real (ADR-0011): mesma regra de acesso das salas — com o login ligado exige
+  // sessão (401) e perfil completo (403); com o login desligado responde sem sessão, como as salas.
+  async function handleWeather(req, res) {
+    const data = await jsonPost(req, res);
+    if (data === null) return;
+    const user = await auth.session(auth.tokenFrom(req));
+    if (loginRequired) {
+      if (!user) return reply(res, { error: "Entre para jogar." }, 401);
+      if (!await profiles.complete(user.id)) return reply(res, { error: "Complete seu perfil (nome, país e clube) para jogar." }, 403);
+    }
+    try {
+      const result = await vento.get(data);
+      reply(res, result.body, result.status);
+    } catch (error) {
+      console.error("falha no vento", error);
+      reply(res, { error: "Não foi possível consultar o vento agora." }, 503);
+    }
+  }
+
   async function handleRooms(req, res, pathname) {
     const data = await jsonPost(req, res);
     if (data === null) return;
@@ -318,6 +341,7 @@ export function createApp({ pool, deployInfo = "{}", assets = loadAssets(), auth
       if (pathname.startsWith("/api/profile/")) return await handleProfile(req, res, pathname);
       if (pathname.startsWith("/api/teams/")) return await handleTeams(req, res, pathname);
       if (pathname.startsWith("/api/career/")) return await handleCareer(req, res, pathname);
+      if (pathname === "/api/weather/get") return await handleWeather(req, res);
       if (pathname.startsWith("/api/rooms/")) return await handleRooms(req, res, pathname);
       return await serveStatic(req, res, pathname);
     } catch (error) {
