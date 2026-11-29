@@ -47,5 +47,6 @@ O roteiro de decisões está no épico #19. Estas propostas ainda **não são re
 
 Decisões aceitas (28/11/2026, por delegação, revisáveis por novo ADR):
 - #23: simulador da vida real. Todo comportamento sai das forças físicas, sem atalhos roteirizados, com tolerância de 2% em relação à polar de referência. O banco que mede a física do cliente contra as polares está em `scripts/fidelidade/` ([ADR-0010](docs/adr/0010-banco-fidelidade.md)); os dados de referência e seus estados ficam em [data/polares](data/polares/README.md).
+- #8: vento real no servidor por ingestão própria de GRIB (NOAA GFS como base, domínio público, sem serviço comercial em tempo de execução), servido por API com atribuição visível ([ADR-0011](docs/adr/0011-vento-real-fonte-ingestao-api.md)). Ondas, correntes e maré ficam para a #6.
 
 Quando uma proposta for aceita, este arquivo deve ser atualizado no mesmo PR que a registra.

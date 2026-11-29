@@ -10,6 +10,7 @@
 // resultados impossíveis e marcar os pontos verificados pelo servidor.
 import { createCareerApi } from "./career.mjs";
 import { INTEGRITY, sampleTrack } from "./integrity.mjs";
+import { createWeatherApi } from "./weather.mjs";
 
 const roomLife = 3 * 60 * 60_000;
 const racePreparation = 8 * 60_000;
@@ -47,16 +48,39 @@ function checkedSettings(input) {
       !["mixed","clear","cloudy","rain"].includes(input.sky)) return null;
   // O modo é da sala, não do jogador (#21); ausente, a sala é aberta (iniciante), como sempre.
   if (input.mode !== undefined && !["iniciante","avancado"].includes(input.mode)) return null;
+  // Fonte do vento (ADR-0011): "manual" (o anfitrião define, como sempre) ou "real" (o
+  // servidor preenche com a previsão ingerida do modelo — ver applyRealWeather). A chave só
+  // entra nas configurações quando o cliente a envia: a sala padrão fica byte a byte como antes.
+  if (input.weatherSource !== undefined && !["manual","real"].includes(input.weatherSource)) return null;
   const weather = checkedNumbers(input.weather, limits);
   if (!weather) return null;
   if (input.venue === "canas") weather.dir = 90;
   weather.gust = Math.max(weather.wind, weather.gust);
-  return { venue: input.venue, boatClass: input.boatClass, sky: input.sky === "rain" ? "cloudy" : input.sky,
+  const settings = { venue: input.venue, boatClass: input.boatClass, sky: input.sky === "rain" ? "cloudy" : input.sky,
     mode: input.mode === "avancado" ? "avancado" : "iniciante", windShift: input.windShift === true, weather };
+  if (input.weatherSource !== undefined) settings.weatherSource = input.weatherSource;
+  return settings;
 }
 
-export function createRoomsApi(pool, { career = createCareerApi(pool), integrity = INTEGRITY } = {}) {
+export function createRoomsApi(pool, { career = createCareerApi(pool), integrity = INTEGRITY, weather = createWeatherApi(pool) } = {}) {
   const one = async (text, params) => (await pool.query(text, params)).rows[0] ?? null;
+
+  // Vento real (ADR-0011): com weatherSource "real", a previsão ingerida substitui vento,
+  // rajada e direção; ondas, maré e corrente seguem as do anfitrião (#6). Sem dados, a sala
+  // não é criada com vento inventado — o anfitrião escolhe o modo manual. Em Canas a direção
+  // fixa de leste (cenário) é mantida; só intensidade e rajada vêm do modelo.
+  async function applyRealWeather(settings) {
+    if (settings.weatherSource !== "real") return null;
+    const result = await weather.get({ venue: settings.venue });
+    if (result.status !== 200 || !result.body.available) {
+      return failure("Sem dados reais de vento para esta raia agora. Crie a sala com vento manual.", 409);
+    }
+    const { wind, gust } = result.body;
+    settings.weather.wind = Math.min(limits.wind[1], wind.speedKn);
+    settings.weather.gust = Math.min(limits.gust[1], Math.max(settings.weather.wind, gust.speedKn));
+    if (settings.venue !== "canas") settings.weather.dir = wind.dirFromDeg;
+    return null;
+  }
 
   async function view(room, now) {
     const { rows } = await pool.query("SELECT seat,id,name,seen,boat FROM sailors WHERE room=$1 ORDER BY seat", [room.code]);
@@ -79,6 +103,8 @@ export function createRoomsApi(pool, { career = createCareerApi(pool), integrity
     if (!settings) return failure("Confira as condições da raia.", 400);
     const blocked = await gate(user, settings);
     if (blocked) return blocked;
+    const noWind = await applyRealWeather(settings);
+    if (noWind) return noWind;
     const room = { code: roomCode(), settings: JSON.stringify(settings), starts: null };
     const id = crypto.randomUUID(), token = crypto.randomUUID();
     const client = await pool.connect();
@@ -162,6 +188,12 @@ export function createRoomsApi(pool, { career = createCareerApi(pool), integrity
       if (member.starts) return failure("A regata desta sala já começou.", 409);
       const settings = data.settings == null ? JSON.parse(member.settings) : checkedSettings(data.settings);
       if (!settings) return failure("Confira as condições da raia.", 400);
+      // Reconfiguração com vento real busca a previsão mais recente; a largada sem novas
+      // condições usa o vento já gravado na sala (não trava a largada se a fonte cair).
+      if (data.settings != null) {
+        const noWind = await applyRealWeather(settings);
+        if (noWind) return noWind;
+      }
       const starts = action === "start" ? now + racePreparation : null;
       await pool.query("UPDATE rooms SET starts=$1,settings=$2 WHERE code=$3 AND starts IS NULL", [starts, JSON.stringify(settings), code]);
       // A trilha de plausibilidade (ADR-0009) zera no comando de largada: posições de antes

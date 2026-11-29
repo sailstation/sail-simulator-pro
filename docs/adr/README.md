@@ -16,6 +16,7 @@ Leia este índice antes de propor ou implementar qualquer mudança. O fluxo est�
 | [0008](0008-progressao-pontos-licencas.md) | Progressão, pontos e licenças | aceito (28/11/2026, por delegação) | #36, #35 |
 | [0009](0009-integridade-ranqueadas.md) | Integridade competitiva mínima nas salas ranqueadas | aceito (28/11/2026, por delegação) | #18 |
 | [0010](0010-banco-fidelidade.md) | Banco de testes de fidelidade física (headless) | proposto | #23 |
+| [0011](0011-vento-real-fonte-ingestao-api.md) | Vento real: fonte, ingestão e API | proposto | #8 |
 
 Aceites de 28/11/2026: por delegação do Marcos e do Guilherme, com o comentário de decisão na issue correspondente e a lista completa em [docs/decisoes/2026-11-28.md](../decisoes/2026-11-28.md). Revisão de qualquer uma: novo ADR.
 
